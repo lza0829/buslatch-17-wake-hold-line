@@ -1,12 +1,15 @@
 """板级总线占用租约与驱动会话主链。"""
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 
 
 class 闩异常(Exception):
-    pass
+    def __init__(self, 消息: str = "", 错码: str = ""):
+        super().__init__(消息)
+        self.错码 = 错码
 
 
 def 现在() -> str:
@@ -76,6 +79,9 @@ CREATE TABLE IF NOT EXISTS 冲突账 (
 
 def 演示复位(c) -> dict:
     初始化(c)
+    # 唤醒湾账册随演示复位一并回到空白水位（同票唤醒臂）
+    from app.modules import 休眠唤醒占线 as 唤醒湾
+    唤醒湾.复位唤醒账(c)
     for t in ("冲突账", "会话廊", "租约簿", "外设册", "总线台", "板卡册"):
         c.execute(f"DELETE FROM {t}")
     ts = 现在()
@@ -120,6 +126,8 @@ def 总览(c) -> dict:
 
 
 def 开会话(c, 外设号: str, 幂等键: str = "") -> dict:
+    from app.modules import 休眠唤醒占线 as 唤醒湾
+
     p = c.execute("SELECT * FROM 外设册 WHERE 外设号=?", (外设号,)).fetchone()
     if not p:
         raise 闩异常("外设不存在")
@@ -129,74 +137,114 @@ def 开会话(c, 外设号: str, 幂等键: str = "") -> dict:
         ).fetchone()
         if old:
             return dict(old)
-    bus = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (p["总线键"],)).fetchone()
-    if not bus:
+    bus0 = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (p["总线键"],)).fetchone()
+    if not bus0:
         raise 闩异常("总线不存在")
-    if bus["冻结"] == "是":
-        raise 闩异常("总线已冻结")
-    if bus["占用态"] == "占用" and bus["持有租约"]:
-        会话号 = 新号("会话")
-        冲突号 = 新号("冲突")
-        ts = 现在()
-        c.execute(
-            "INSERT INTO 会话廊(会话号,外设号,总线键,租约号,态,幂等键,开时,关时) VALUES(?,?,?,?,?,?,?,?)",
-            (会话号, 外设号, p["总线键"], "", "关", 幂等键 or "", "", ts),
-        )
-        c.execute(
-            "INSERT INTO 冲突账(冲突号,总线键,败方会话,胜出租约,错码,记时) VALUES(?,?,?,?,?,?)",
-            (冲突号, p["总线键"], 会话号, bus["持有租约"], "总线已占用", ts),
-        )
-        c.commit()
-        raise 闩异常("总线已占用")
-    ts = 现在()
-    会话号 = 新号("会话")
-    租约号 = 新号("租约")
-    c.execute(
-        "INSERT INTO 租约簿(租约号,总线键,持有会话,世代,态,开时,释时) VALUES(?,?,?,?,?,?,?)",
-        (租约号, p["总线键"], 会话号, 1, "有效", ts, ""),
-    )
-    c.execute(
-        "INSERT INTO 会话廊(会话号,外设号,总线键,租约号,态,幂等键,开时,关时) VALUES(?,?,?,?,?,?,?,?)",
-        (会话号, 外设号, p["总线键"], 租约号, "开", 幂等键 or "", ts, ""),
-    )
-    c.execute(
-        "UPDATE 总线台 SET 占用态=?, 持有租约=?, 更新时=? WHERE 总线键=?",
-        ("占用", 租约号, ts, p["总线键"]),
-    )
-    c.commit()
-    return {
-        "会话号": 会话号,
-        "租约号": 租约号,
-        "总线键": p["总线键"],
-        "态": "开",
-    }
+
+    # 休眠窗 / 唤醒交错闸：与休眠、唤醒共用同板锁 + BEGIN IMMEDIATE，
+    # 检查与占线写入在同一写事务内，交错一律失败闭。
+    锁 = 唤醒湾.板锁(bus0["板号"])
+    锁.acquire()
+    try:
+        try:
+            c.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as e:
+            raise 闩异常(f"总线窗交错，开会话失败闭：{e}", 错码=唤醒湾.错码_交错) from e
+        try:
+            try:
+                唤醒湾.窗内校验(c, bus0["板号"])
+            except 唤醒湾.唤醒异常 as e:
+                raise 闩异常(str(e), 错码=e.错码) from e
+            bus = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (p["总线键"],)).fetchone()
+            if bus["冻结"] == "是":
+                raise 闩异常("总线已冻结", 错码="总线冻结")
+            if bus["占用态"] == "占用" and bus["持有租约"]:
+                会话号 = 新号("会话")
+                冲突号 = 新号("冲突")
+                ts = 现在()
+                c.execute(
+                    "INSERT INTO 会话廊(会话号,外设号,总线键,租约号,态,幂等键,开时,关时) VALUES(?,?,?,?,?,?,?,?)",
+                    (会话号, 外设号, p["总线键"], "", "关", 幂等键 or "", "", ts),
+                )
+                c.execute(
+                    "INSERT INTO 冲突账(冲突号,总线键,败方会话,胜出租约,错码,记时) VALUES(?,?,?,?,?,?)",
+                    (冲突号, p["总线键"], 会话号, bus["持有租约"], "总线已占用", ts),
+                )
+                c.commit()
+                raise 闩异常("总线已占用", 错码="总线已占用")
+            ts = 现在()
+            会话号 = 新号("会话")
+            租约号 = 新号("租约")
+            c.execute(
+                "INSERT INTO 租约簿(租约号,总线键,持有会话,世代,态,开时,释时) VALUES(?,?,?,?,?,?,?)",
+                (租约号, p["总线键"], 会话号, 1, "有效", ts, ""),
+            )
+            c.execute(
+                "INSERT INTO 会话廊(会话号,外设号,总线键,租约号,态,幂等键,开时,关时) VALUES(?,?,?,?,?,?,?,?)",
+                (会话号, 外设号, p["总线键"], 租约号, "开", 幂等键 or "", ts, ""),
+            )
+            c.execute(
+                "UPDATE 总线台 SET 占用态=?, 持有租约=?, 更新时=? WHERE 总线键=?",
+                ("占用", 租约号, ts, p["总线键"]),
+            )
+            c.commit()
+            return {
+                "会话号": 会话号,
+                "租约号": 租约号,
+                "总线键": p["总线键"],
+                "态": "开",
+            }
+        except 闩异常:
+            # 冲突分支已 commit；其余拒绝路径由连接关闭回滚未提交事务
+            raise
+        except sqlite3.OperationalError as e:
+            c.rollback()
+            raise 闩异常(f"总线窗交错，开会话失败闭：{e}", 错码=唤醒湾.错码_交错) from e
+    finally:
+        锁.release()
 
 
 def 关会话(c, 会话号: str) -> dict:
+    from app.modules import 休眠唤醒占线 as 唤醒湾
+
     s = c.execute("SELECT * FROM 会话廊 WHERE 会话号=?", (会话号,)).fetchone()
     if not s:
         raise 闩异常("会话不存在")
     if s["态"] != "开":
         raise 闩异常("会话未开")
-    ts = 现在()
-    租约号 = s["租约号"]
-    c.execute(
-        "UPDATE 会话廊 SET 态=?, 关时=? WHERE 会话号=?",
-        ("关", ts, 会话号),
-    )
-    if 租约号:
+    bus0 = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (s["总线键"],)).fetchone()
+    板号 = bus0["板号"] if bus0 else ""
+    锁 = 唤醒湾.板锁(板号) if 板号 else None
+    if 锁 is not None:
+        锁.acquire()
+    try:
+        if 锁 is not None:
+            c.execute("BEGIN IMMEDIATE")
+        ts = 现在()
+        租约号 = s["租约号"]
         c.execute(
-            "UPDATE 租约簿 SET 态=?, 释时=? WHERE 租约号=?",
-            ("已释", ts, 租约号),
+            "UPDATE 会话廊 SET 态=?, 关时=? WHERE 会话号=?",
+            ("关", ts, 会话号),
         )
-        bus = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (s["总线键"],)).fetchone()
-        if bus and bus["持有租约"] == 租约号:
+        if 租约号:
             c.execute(
-                "UPDATE 总线台 SET 占用态=?, 持有租约=?, 更新时=? WHERE 总线键=?",
-                ("空闲", "", ts, s["总线键"]),
+                "UPDATE 租约簿 SET 态=?, 释时=? WHERE 租约号=?",
+                ("已释", ts, 租约号),
             )
-    c.commit()
-    return {"会话号": 会话号, "态": "关", "释租约": 租约号}
+            bus = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (s["总线键"],)).fetchone()
+            if bus and bus["持有租约"] == 租约号:
+                c.execute(
+                    "UPDATE 总线台 SET 占用态=?, 持有租约=?, 更新时=? WHERE 总线键=?",
+                    ("空闲", "", ts, s["总线键"]),
+                )
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        if 锁 is not None:
+            锁.release()
+    return {"会话号": 会话号, "态": "关", "释租约": s["租约号"]}
 
 
 def 演示占线(c) -> dict:

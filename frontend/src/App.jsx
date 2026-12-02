@@ -7,6 +7,7 @@ import 总线台 from "./pages/总线台.jsx";
 import 会话廊 from "./pages/会话廊.jsx";
 import 冲突账 from "./pages/冲突账.jsx";
 import 总线验 from "./pages/总线验.jsx";
+import 唤醒湾 from "./pages/唤醒湾.jsx";
 
 const 链 = [
   ["/", "入口"],
@@ -16,6 +17,7 @@ const 链 = [
   ["/会话廊", "会话廊"],
   ["/冲突账", "冲突账"],
   ["/总线验", "总线验"],
+  ["/唤醒湾", "唤醒湾"],
 ];
 
 export default function App() {
@@ -29,6 +31,7 @@ export default function App() {
           </div>
           <p className="牌骨">
             外设入册后开会话须占总线租约；同线第二开失败闭落冲突账；关会话同票释租。
+            板卡休眠再唤醒走同票唤醒臂：恢复证与占用列同向，无证漂闲即红。
           </p>
           <div className="牌脚">EMBED · :7400</div>
         </div>
@@ -52,6 +55,7 @@ export default function App() {
           <Route path="/会话廊" element={<会话廊 />} />
           <Route path="/冲突账" element={<冲突账 />} />
           <Route path="/总线验" element={<总线验 />} />
+          <Route path="/唤醒湾" element={<唤醒湾 />} />
         </Routes>
       </main>
     </div>
